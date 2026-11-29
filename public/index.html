@@ -447,6 +447,7 @@ c_user=...; xs=...; datr=...'></textarea>
         <button class="btn-primary" id="start">▶ Start</button>
         <button class="btn-danger" id="stop" disabled>■ Stop</button>
         <button class="btn-ghost" id="clear">Clear Log</button>
+        <button class="btn-ghost" id="test-bot">Test Bot</button>
       </div>
 
       <div class="stats">
@@ -838,6 +839,16 @@ $("#stop").onclick = async () => {
 $("#start").onclick = startShare;
 $("#clear").onclick = () => {
   $("#log").innerHTML = "";
+};
+
+$("#test-bot").onclick = async () => {
+  try {
+    const r = await fetch("/api/notify/test", { method: "POST" });
+    const d = await r.json();
+    toast(d.ok ? "test sent — check telegram" : "failed: " + (d.error || "unknown"));
+  } catch (e) {
+    toast("network error — " + e.message);
+  }
 };
 
 /* ── persistence of form fields ── */
