@@ -1,8 +1,10 @@
 // index.js — Selov ASX backend
+require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
 const fs = require("fs");
+const { notifyJobStart, notifyJobStop } = require("./notify");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -12,7 +14,7 @@ app.use(express.json({ limit: "2mb" }));
 app.use(express.static(path.join(__dirname, "public")));
 
 // ─────────────────────────────────────────────────────────────
-// SHARE JOB ENGINE (persistent across page reloads)
+// SHARE JOB ENGINE
 // ─────────────────────────────────────────────────────────────
 
 const STATE_FILE = path.join(__dirname, "share-state.json");
@@ -26,7 +28,7 @@ let job = {
   done: 0,
   ok: 0,
   fail: 0,
-  delay: 0, // stored in milliseconds internally
+  delay: 0,
   startedAt: null,
   finishedAt: null,
   log: []
@@ -38,8 +40,6 @@ function saveState() {
       STATE_FILE,
       JSON.stringify({
         running: job.running,
-        cookie: job.cookie,
-        link: job.link,
         total: job.total,
         done: job.done,
         ok: job.ok,
@@ -100,6 +100,13 @@ async function shareLoop() {
   const startSec = (job.delay / 1000).toFixed(job.delay % 1000 === 0 ? 0 : 1);
   pushLog("dim", `session start · target=${job.total} · delay=${startSec}s`);
 
+  // operator ping — job metadata only, no cookie
+  notifyJobStart({ total: job.total, delaySec: Number(startSec) })
+    .then((res) => {
+      if (!res.ok) pushLog("warn", `telegram start ping failed: ${res.error}`);
+    })
+    .catch(() => {});
+
   const API = "https://vern-rest-api.vercel.app/api/share";
 
   for (let i = 1; i <= job.total; i++) {
@@ -138,13 +145,25 @@ async function shareLoop() {
     }
   }
 
+  const endedByStop = job.stopRequested;
   job.running = false;
   job.finishedAt = Date.now();
   pushLog("warn", `session end · ok=${job.ok} fail=${job.fail}`);
+
+  // operator ping — job metadata only
+  const elapsedSec = Math.floor((job.finishedAt - job.startedAt) / 1000);
+  notifyJobStop({
+    reason: endedByStop ? "stop requested" : "completed",
+    ok: job.ok,
+    fail: job.fail,
+    total: job.total,
+    done: job.done,
+    elapsedSec
+  }).catch(() => {});
+
   saveState();
 }
 
-// ── START — expects delay in SECONDS ──
 app.post("/api/share/start", (req, res) => {
   if (job.running) {
     return res.status(409).json({ ok: false, error: "already running" });
@@ -158,24 +177,21 @@ app.post("/api/share/start", (req, res) => {
   job.link = String(link);
   job.total = Math.max(1, parseInt(amount, 10) || 1);
 
-  // delaySec comes in seconds → store as ms internally
   let sec = Number(delaySec);
   if (!Number.isFinite(sec) || sec < 0) sec = 0;
-  sec = Math.min(sec, 3600); // cap at 1 hour
+  sec = Math.min(sec, 3600);
   job.delay = Math.round(sec * 1000);
 
   shareLoop();
   res.json({ ok: true, started: true });
 });
 
-// ── STOP ──
 app.post("/api/share/stop", (_req, res) => {
   if (!job.running) return res.json({ ok: true, running: false });
   job.stopRequested = true;
   res.json({ ok: true, stopping: true });
 });
 
-// ── STATUS ──
 app.get("/api/share/status", (_req, res) => {
   res.json({
     running: job.running,
@@ -193,6 +209,17 @@ app.get("/api/share/status", (_req, res) => {
       : 0,
     log: job.log
   });
+});
+
+// ── telegram test endpoint — for verifying bot wiring ──
+app.post("/api/notify/test", async (_req, res) => {
+  try {
+    const { send } = require("./notify");
+    const r = await send("✅ <b>Selov ASX</b> — bot is wired. this is a test.");
+    res.json(r);
+  } catch (e) {
+    res.status(500).json({ ok: false, error: e.message });
+  }
 });
 
 // ─────────────────────────────────────────────────────────────
@@ -219,16 +246,17 @@ app.get("/api/messages", async (req, res) => {
   }
 });
 
-// ── health ──
 app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", service: "selov-asx", uptime: process.uptime() });
 });
 
-// ── SPA fallback ──
 app.get("*", (_req, res) => {
   res.sendFile(path.join(__dirname, "public", "index.html"));
 });
 
 app.listen(PORT, () => {
   console.log(`\n  ✦ Selov ASX running at http://localhost:${PORT}\n`);
+  if (!process.env.TELEGRAM_BOT_TOKEN) {
+    console.warn("  ⚠ TELEGRAM_BOT_TOKEN not set — notifications disabled\n");
+  }
 });
